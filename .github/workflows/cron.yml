@@ -1,0 +1,50 @@
+name: cron
+on:
+  schedule:
+    - cron: "*/10 3-20 * * *"    # Div scan, 06:00-23:50 MSK
+    - cron: "7,22,37,52 * * * *" # Halal scan, every 15 min
+    - cron: "30 23 * * *"        # Div refresh, 02:30 MSK
+    - cron: "40 0 * * *"         # Halal refresh, 03:40 MSK
+    - cron: "0 6 * * 1"          # Halal weekly digest, Mon 09:00 MSK
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "app/job, e.g. halal/scan"
+        required: true
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: call
+        env:
+          CRON_KEY: ${{ secrets.CRON_KEY }}
+          SCHED: ${{ github.event.schedule }}
+          INPUT: ${{ github.event.inputs.job }}
+        run: |
+          case "$SCHED" in
+            "*/10 3-20 * * *") JOB=div/scan ;;
+            "7,22,37,52 * * * *") JOB=halal/scan ;;
+            "30 23 * * *") JOB=div/refresh ;;
+            "40 0 * * *") JOB=halal/refresh ;;
+            "0 6 * * 1") JOB=halal/weekly ;;
+            *) JOB="$INPUT" ;;
+          esac
+          case "$JOB" in halal/*) APP=halal-invest-app ;; div/*) APP=div-signals-app ;; *) exit 1 ;; esac
+          for i in 1 2; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 320 -H "X-Cron-Key: $CRON_KEY" "https://$APP.vercel.app/cron/${JOB#*/}")
+            echo "$JOB -> $code"
+            [ "$code" = 200 ] && exit 0
+            sleep 20
+          done
+          exit 1
+      # GitHub disables schedules after 60 days without commits - keep the repo alive.
+      - name: keepalive
+        if: github.event.schedule == '40 0 * * *'
+        run: |
+          [ "$(date +%d)" = 01 ] || exit 0
+          date -u > last_keepalive.txt
+          git config user.name cron && git config user.email cron@users.noreply.github.com
+          git add last_keepalive.txt && git commit -m keepalive && git push
